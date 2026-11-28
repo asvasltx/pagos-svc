@@ -19,6 +19,11 @@ spec:
     metadata:
       labels:
         app: pagos-svc
+      annotations:
+        # EP3 (IE1): Prometheus descubre y scrapea los pods con estas anotaciones
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/actuator/prometheus"
+        prometheus.io/port: "8080"
     spec:
       securityContext:
         runAsNonRoot: true
