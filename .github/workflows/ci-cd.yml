@@ -11,11 +11,20 @@ name: CI/CD pagos-svc
 #   * push a develop: ... + publica imagen + despliega en STAGING
 #   * push a main   : ... + despliega en STAGING y luego PRODUCCION simulada
 #   * Si algo falla en push, el job "alerta-fallo" abre un Issue automaticamente.
+#
+# EP3 (suma a lo anterior, no reemplaza nada):
+#   * auditoria (secretos + CVE criticos) es un gate mas: sin el, no hay imagen ni deploy.
+#   * deploy-produccion tambien despliega Prometheus, Pushgateway y Grafana (monitoring/)
+#     y publica cobertura y tiempo de despliegue al Pushgateway.
+#   * Si existe el secret KUBECONFIG_B64 se despliega en el cluster de la nube;
+#     si no, en un cluster kind efimero dentro del runner.
+#   * Las ramas demo/** despliegan hasta STAGING para poder demostrar el freno (IE6).
 # ---------------------------------------------------------------------------
 
 on:
   push:
-    branches: [main, develop]
+    # demo/** : ramas de demostracion del freno automatico (EP3 - IE6)
+    branches: [main, develop, "demo/**"]
   pull_request:
     branches: [main, develop]
   workflow_dispatch:
@@ -155,12 +164,40 @@ jobs:
           -Dsonar.qualitygate.wait=true
 
   # -------------------------------------------------------------------------
+  # 2b. Auditoria de cumplimiento (EP3 - IE5): secretos y CVE criticos
+  # -------------------------------------------------------------------------
+  auditoria:
+    name: 2b - Auditoria (secretos y CVE criticos)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Descargar codigo
+        uses: actions/checkout@v4
+
+      # Script propio (audit/audit.sh): falla si hay credenciales en archivos versionados.
+      - name: Auditoria de secretos
+        run: bash audit/audit.sh
+
+      # Trivy sobre el sistema de archivos (pom.xml): falla ante CVE CRITICAL con parche
+      # disponible. Respeta .trivyignore. Accion fijada por SHA (igual que el job 3).
+      - name: Auditoria de CVE criticos en dependencias
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL
+
+  # -------------------------------------------------------------------------
   # 3. Imagen Docker: construir, escanear y publicar (IE1, IE3)
   # -------------------------------------------------------------------------
   docker:
     name: 3 - Imagen Docker (build, escaneo y publicacion)
     runs-on: ubuntu-latest
-    needs: [test, seguridad]
+    needs: [test, seguridad, auditoria]
     timeout-minutes: 20
     permissions:
       contents: read
@@ -256,7 +293,7 @@ jobs:
     name: 4 - Despliegue Staging (Docker Compose)
     runs-on: ubuntu-latest
     needs: docker
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/demo/'))
     timeout-minutes: 15
     environment:
       name: staging
@@ -333,6 +370,9 @@ jobs:
     env:
       IMAGE: ${{ needs.docker.outputs.image }}
       TAG: sha-${{ github.sha }}
+      # EP3 (IE2): kubeconfig (base64) del cluster en la nube. Vacio => cluster kind en el runner.
+      KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+      GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
     steps:
       - name: Descargar codigo
         uses: actions/checkout@v4
@@ -344,13 +384,29 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # kind crea un cluster Kubernetes real dentro del runner (nuestra "nube simulada").
+      # Marca de inicio: sirve para medir el tiempo de despliegue (metrica del dashboard).
+      - name: Registrar inicio del despliegue
+        run: echo "DEPLOY_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      # EP3 (IE2): despliegue en el cluster Kubernetes de la nube (si hay kubeconfig).
+      - name: Conectar al cluster en la nube
+        if: env.KUBECONFIG_B64 != ''
+        run: |
+          mkdir -p ~/.kube
+          echo "$KUBECONFIG_B64" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+          kubectl cluster-info
+          kubectl get nodes
+
+      # Sin kubeconfig: kind crea un cluster Kubernetes real dentro del runner (nube simulada).
       - name: Crear cluster Kubernetes (kind)
+        if: env.KUBECONFIG_B64 == ''
         uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
         with:
           cluster_name: pagos
 
       - name: Cargar la imagen publicada en el cluster
+        if: env.KUBECONFIG_B64 == ''
         run: |
           docker pull "$IMAGE:$TAG"
           kind load docker-image "$IMAGE:$TAG" --name pagos
@@ -371,6 +427,24 @@ jobs:
       - name: Esperar el rollout
         run: kubectl rollout status deployment/pagos-svc --timeout=180s
 
+      # EP3 (IE2): la observabilidad se despliega junto a la app, desde el pipeline.
+      # El dashboard (JSON versionado) se entrega a Grafana como ConfigMap.
+      - name: Desplegar observabilidad (Prometheus, Pushgateway, Grafana)
+        run: |
+          kubectl apply -f monitoring/00-namespace.yaml
+          kubectl -n monitoring create configmap grafana-dashboards \
+            --from-file=pagos-svc.json=monitoring/dashboards/pagos-svc.json \
+            --dry-run=client -o yaml | kubectl apply -f -
+          if [ -n "$GRAFANA_ADMIN_PASSWORD" ]; then
+            kubectl -n monitoring create secret generic grafana-admin \
+              --from-literal=password="$GRAFANA_ADMIN_PASSWORD" \
+              --dry-run=client -o yaml | kubectl apply -f -
+          fi
+          kubectl apply -f monitoring/
+          kubectl -n monitoring rollout status deployment/prometheus --timeout=180s
+          kubectl -n monitoring rollout status deployment/pushgateway --timeout=180s
+          kubectl -n monitoring rollout status deployment/grafana --timeout=180s
+
       - name: Pruebas de humo (smoke tests)
         run: |
           kubectl port-forward svc/pagos-svc 8080:80 >/tmp/port-forward.log 2>&1 &
@@ -378,10 +452,27 @@ jobs:
           curl -fsS --retry 10 --retry-delay 3 --retry-connrefused http://localhost:8080/actuator/health | tee /dev/stderr | grep -q '"status":"UP"'
           curl -fsS -o /dev/null -w "GET /api/pagos -> HTTP %{http_code}\n" http://localhost:8080/api/pagos
 
+      # EP3 (IE3): cobertura de pruebas y tiempo de despliegue llegan al dashboard.
+      - name: Descargar reportes de cobertura
+        uses: actions/download-artifact@v4
+        with:
+          name: reportes-pruebas
+          path: reportes
+
+      - name: Publicar metricas del pipeline (Pushgateway)
+        run: |
+          kubectl -n monitoring port-forward svc/pushgateway 9091:9091 >/tmp/port-forward-pushgateway.log 2>&1 &
+          PF_PID=$!
+          sleep 3
+          CSV=$(find reportes -name jacoco.csv | head -n 1)
+          bash monitoring/scripts/push_metrics.sh http://localhost:9091 "$CSV" "$DEPLOY_START" "$GITHUB_SHA"
+          kill "$PF_PID" || true
+
       - name: Estado final del cluster y trazabilidad
         if: always()
         run: |
           kubectl get deploy,pods,svc,hpa -o wide || true
+          kubectl -n monitoring get deploy,pods,svc -o wide || true
           {
             echo "### Produccion simulada (Kubernetes)"
             echo "- Imagen: \`$IMAGE:$TAG\`"
@@ -401,7 +492,7 @@ jobs:
   alerta-fallo:
     name: Alerta - pipeline fallido
     runs-on: ubuntu-latest
-    needs: [test, seguridad, docker, deploy-staging, deploy-produccion]
+    needs: [test, seguridad, auditoria, docker, deploy-staging, deploy-produccion]
     if: failure() && github.event_name != 'pull_request'
     permissions:
       contents: read

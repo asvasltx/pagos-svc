@@ -242,3 +242,60 @@ Seguimos el formato estándar: `tipo(alcance): descripcion-corta` (en minúscula
 * El autor abre el PR, completa la descripción y asigna formalmente a su compañero como revisor.
 * El revisor examina la pestaña de cambios (*diff*), deja comentarios si es necesario y aprueba (*Approve*) antes de fusionar.
 * Antes de solicitar revisión, se debe comprobar localmente que las pruebas del proyecto se ejecutan de manera satisfactoria.
+
+---
+
+## EP3 — Observabilidad, Kubernetes en la nube, cumplimiento y freno
+
+Todo lo de EP3 se **suma** a EP2 (el pipeline anterior sigue intacto). Guía completa: [`docs/05_EP3_Operacion.md`](docs/05_EP3_Operacion.md).
+Decisiones técnicas: [`docs/06_EP3_Decisiones.md`](docs/06_EP3_Decisiones.md).
+
+| Carpeta | Contenido |
+|---|---|
+| `k8s/` | Manifiestos de la aplicación (Deployment, Service, HPA) |
+| `monitoring/` | Prometheus, Pushgateway, Grafana y el dashboard `dashboards/pagos-svc.json` |
+| `audit/` | Script de auditoría de secretos (`audit.sh`) |
+
+### Monitoreo (IE1)
+
+Uso (CPU/memoria vía cAdvisor), errores 5xx, disponibilidad (`up`) y logs (JSON por stdout + eventos por nivel).
+`pagos-svc` es el único microservicio del caso; expone `/actuator/prometheus`.
+Verificación: `kubectl -n monitoring port-forward svc/prometheus 9090:9090` → `http://localhost:9090/targets`.
+
+### Kubernetes en la nube (IE2)
+
+El job `5 - Despliegue Produccion` aplica `k8s/` y `monitoring/` con `kubectl apply` (nunca a mano) y deja el Deployment
+anotado con el commit y la ejecución de origen. Con el secret `KUBECONFIG_B64` despliega en el cluster de la nube.
+
+### Dashboard (IE3)
+
+Código versionado en `monitoring/dashboards/pagos-svc.json`, cargado por Grafana vía provisioning.
+Métricas: CPU/memoria, errores 5xx, cobertura de pruebas (JaCoCo → Pushgateway) y tiempo de despliegue (→ Pushgateway).
+
+### Cumplimiento (IE5)
+
+| Política | Herramienta | Cómo se verifica |
+|---|---|---|
+| Calidad y seguridad del código | SonarCloud (Quality Gate, `sonar.qualitygate.wait=true`) | Job `2 - Seguridad`; falla el pipeline en `main` |
+| Nada llega a `main`/`develop` sin revisión | Branch protection (PR obligatorio + status checks) | *Settings → Branches*; captura en `docs/evidencias/` |
+| Sin secretos en el repositorio | `audit/audit.sh` | Job `2b - Auditoria`; falla ante credenciales |
+| Sin CVE críticos en dependencias | Trivy (`scan-type: fs`, `CRITICAL`) | Job `2b - Auditoria` |
+| Sin CVE críticos/altos en la imagen | Trivy sobre la imagen | Job `3 - Imagen Docker` |
+| Sin dependencias vulnerables nuevas | Dependency Review | Job `2 - Seguridad` (solo PR) |
+| Cobertura mínima de líneas 100 % | JaCoCo (`check`) | Job `1 - Pruebas y cobertura` |
+
+### Demostración del freno (IE6)
+
+Los gates son secuenciales: `docker` depende de `test`, `seguridad` y `auditoria`; el despliegue depende de `docker`.
+Procedimiento y evidencia: sección 7 de [`docs/05_EP3_Operacion.md`](docs/05_EP3_Operacion.md).
+Evidencia: *(completar con los enlaces a las ejecuciones y capturas en `docs/evidencias/`)*.
+
+### Uso de IA (obligatorio declarar)
+
+*(Completar y ajustar según lo que realmente hayan usado. Citar según la guía de bibliotecas.duoc.cl/ia.)*
+
+| Herramienta | Para qué se usó | Qué se validó |
+|---|---|---|
+| Claude (Anthropic) | Generación de borradores de manifiestos Kubernetes, script de auditoría, script de métricas y modificaciones del workflow | *(completar: qué probaron y revisaron ustedes)* |
+
+Las justificaciones técnicas, conclusiones y reflexiones individuales fueron escritas por el equipo, sin IA.
