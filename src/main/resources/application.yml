@@ -9,7 +9,8 @@ spring:
   jpa:
     hibernate:
       ddl-auto: create-drop
-    show-sql: true
+    # EP3: en false para que la salida estandar sea solo JSON (show-sql imprime texto plano)
+    show-sql: false
     open-in-view: false
   h2:
     console:
@@ -23,11 +24,32 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        # EP3 (IE1): "prometheus" expone las metricas que scrapea Prometheus
+        include: health,info,prometheus
   endpoint:
     health:
       probes:
         enabled: true
+  metrics:
+    tags:
+      # Etiqueta comun: permite filtrar por microservicio en los paneles
+      application: ${spring.application.name}
+    distribution:
+      # Histograma de latencia HTTP (permite calcular percentiles en Grafana)
+      percentiles-histogram:
+        http.server.requests: true
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+# EP3 (IE1): logs en JSON (formato ECS) por la salida estandar del contenedor.
+# Asi cualquier recolector (kubectl logs, Loki, CloudWatch) los puede parsear.
+# Ademas Micrometer cuenta los eventos de log por nivel (logback_events_total).
+logging:
+  structured:
+    format:
+      console: ecs
 
 springdoc:
   api-docs:

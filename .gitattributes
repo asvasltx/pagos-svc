@@ -1,0 +1,2 @@
+# EP3: los scripts de shell deben conservar saltos de linea LF (si no, fallan en el runner Linux)
+*.sh text eol=lf
