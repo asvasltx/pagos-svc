@@ -295,4 +295,4 @@ Procedimiento y evidencia: sección 7 de [`docs/05_EP3_Operacion.md`](docs/05_EP
 ### Uso de IA
 | Herramienta | Para qué se usó | Qué se validó |
 |---|---|---|
-| Claude (Anthropic) | Generación de borradores de manifiestos Kubernetes, script de auditoría, script de métricas y modificaciones del workflow | *(completar: qué probaron y revisaron ustedes)* |
+| Claude (Anthropic) | Generación de borradores de manifiestos Kubernetes, script de auditoría, script de métricas y modificaciones del workflow | Se probó el pipeline completo en GitHub Actions, se levantó el despliegue en la nube con Azure AKS verificando los pods en estado Running, se conectaron y validaron las métricas en Prometheus (/targets) y en el dashboard de Grafana, y se comprobó el bloqueo automático del pipeline al detectar una credencial filtrada en la rama demo/falla-critica |
